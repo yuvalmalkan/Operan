@@ -1,4 +1,12 @@
 .vscode
 __pycache__
 current_screen.png
-*DS_Store
+*DS_Store.venv/
+*.pyc
+.pytest_cache/
+node_modules/
+# Secrets and runtime data never go in the repo
+.env
+keys/
+*.db
+*.sqlite3

@@ -1,0 +1,7 @@
+# Runtime dependencies, locked to exact versions (checked with pip-audit before a release).
+argon2-cffi==25.1.0
+cryptography==51.0.1
+psutil==7.2.2
+pydantic==2.14.4
+tomli-w==1.2.0
+websockets==17.4
