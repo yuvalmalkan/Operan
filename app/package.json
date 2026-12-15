@@ -1,0 +1,10 @@
+{
+  "name": "operan-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Operan Desktop: the UI. This first version holds the graph model; the Electron and React parts come next.",
+  "scripts": {
+    "test": "node --test src/"
+  }
+}
