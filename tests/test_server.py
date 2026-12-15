@@ -1,0 +1,260 @@
+"""The server through its real TLS socket, with a small synchronous test client."""
+import socket
+import ssl
+import time
+
+import pytest
+
+from operan.server.auth import Mailer
+from operan.server.server import OperanServer
+from operan.shared.protocol import FramedConnection, Message
+
+STRONG = "correct horse 42 battery"
+
+
+class Client:
+    def __init__(self, port, tls=ssl.TLSVersion.TLSv1_3):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # tests pin nothing; ServerLink does
+        ctx.minimum_version = ctx.maximum_version = tls
+        self.conn = FramedConnection(ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=5)))
+        self.pushed = []
+
+    def call(self, type_, body=None):
+        req = Message.make(type_, body or {})
+        self.conn.send(req)
+        while True:
+            msg = self.conn.recv(timeout=5)
+            assert msg is not None, "server closed the connection"
+            if msg.re == req.id:
+                return msg
+            self.pushed.append(msg)
+
+    def wait_for(self, type_, timeout=5):
+        for m in self.pushed:
+            if m.type == type_:
+                self.pushed.remove(m)
+                return m
+        end = time.time() + timeout
+        while time.time() < end:
+            msg = self.conn.recv(timeout=end - time.time())
+            if msg is not None and msg.type == type_:
+                return msg
+            if msg is not None:
+                self.pushed.append(msg)
+        raise AssertionError("no %s" % type_)
+
+    def close(self):
+        self.conn.close()
+
+
+@pytest.fixture
+def server(tmp_path):
+    srv = OperanServer(str(tmp_path), host="127.0.0.1", port=0, mailer=Mailer(dev_mode=True),
+                       public_host="127.0.0.1", hello_timeout=2.0)
+    srv.start(background=True)
+    srv.controls.timeout = 1.0
+    yield srv
+    srv.stop()
+
+
+def signup(server, name, verify=True):
+    c = Client(server.port)
+    assert c.call("REGISTER", {"username": name, "email": "%s@example.com" % name, "password": STRONG}).type == "OK"
+    if verify:
+        code = server.mailer.outbox[-1][1]
+        assert c.call("VERIFY_EMAIL", {"identifier": name, "code": code}).type == "OK"
+    return c
+
+
+def login(server, name):
+    c = Client(server.port)
+    ok = c.call("LOGIN", {"identifier": name, "password": STRONG})
+    assert ok.type == "LOGIN_OK", ok.body
+    return c
+
+
+def founder_and_org(server):
+    signup(server, "noa").close()
+    f = login(server, "noa")
+    assert f.call("CREATE_ORG", {"org_name": "Acme"}).body["is_founder"]
+    return f
+
+
+def enroll_agent(server, monitor, owner="dan"):
+    code = monitor.call("CREATE_JOIN_CODE", {"expires_in_days": 7}).body["code"]
+    signup(server, owner).close()
+    worker = login(server, owner)
+    assert worker.call("JOIN", {"code": code}).body["org_name"] == "Acme"
+    creds = worker.call("ENROLL", {"code": code, "hostname": "dan-pc", "os_family": "macOS", "os_version": "15",
+                                   "arch": "arm64"}).body
+    agent = Client(server.port)
+    assert agent.call("AGENT_AUTH", creds).type == "OK"
+    return worker, agent, creds
+
+
+# ---- tests 2, 5, 6, 21: accounts --------------------------------------------------------------
+
+
+def test_registration_rejects_a_weak_password(server):
+    c = Client(server.port)
+    r = c.call("REGISTER", {"username": "weak", "email": "weak@example.com", "password": "short1"})
+    assert r.type == "ERROR" and r.body["code"] == "WEAK_PASSWORD"
+
+
+def test_email_verification_takes_only_the_right_code(server):
+    c = signup(server, "ron", verify=False)
+    assert c.call("VERIFY_EMAIL", {"identifier": "ron", "code": "000000"}).body["code"] == "INVALID_CODE"
+    assert c.call("LOGIN", {"identifier": "ron", "password": STRONG}).body["code"] == "EMAIL_NOT_VERIFIED"
+    code = server.mailer.outbox[-1][1]
+    assert c.call("VERIFY_EMAIL", {"identifier": "ron", "code": code}).type == "OK"
+    assert login(server, "ron")
+
+
+def test_three_failed_logins_delay_the_fourth(server):
+    signup(server, "eve").close()
+    c = Client(server.port)
+    for _ in range(3):
+        assert c.call("LOGIN", {"identifier": "eve", "password": "wrong password 1"}).body["code"] == "AUTH_FAILED"
+    r = c.call("LOGIN", {"identifier": "eve", "password": STRONG})
+    assert r.body["code"] == "LOGIN_DELAYED" and 0 < r.body["retry_after_s"] <= 60
+
+
+def test_sql_injection_fails_like_a_wrong_password(server):
+    signup(server, "amy").close()
+    r = Client(server.port).call("LOGIN", {"identifier": "' OR '1'='1", "password": "' OR '1'='1"})
+    assert r.body["code"] == "AUTH_FAILED"
+
+
+def test_an_unknown_user_and_a_wrong_password_get_the_same_answer(server):
+    signup(server, "ben").close()
+    a = Client(server.port).call("LOGIN", {"identifier": "nobody", "password": STRONG}).body
+    b = Client(server.port).call("LOGIN", {"identifier": "ben", "password": "wrong password 9"}).body
+    assert a == b
+
+
+# ---- tests 1, 7, 8: organization and permissions ------------------------------------------------------
+
+
+def test_the_organization_opens_once(server):
+    founder_and_org(server)
+    signup(server, "kim").close()
+    r = login(server, "kim").call("CREATE_ORG", {"org_name": "Other"})
+    assert r.body["code"] == "ORG_EXISTS"
+
+
+def test_a_monitored_user_cannot_watch_or_promote(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)
+    assert worker.call("SUBSCRIBE", {"machine_id": creds["machine_id"]}).body["code"] == "FORBIDDEN"
+    assert worker.call("SET_ROLE", {"user_id": "x", "is_monitor": True}).body["code"] == "FORBIDDEN"
+
+
+def test_only_the_founder_promotes_and_a_monitor_cannot(server):
+    f = founder_and_org(server)
+    signup(server, "mia").close()
+    mia_id = [m for m in f.call("MEMBERS").body["members"] if m["username"] == "mia"][0]["user_id"]
+    assert f.call("SET_ROLE", {"user_id": mia_id, "is_monitor": True}).type == "OK"
+    mia = login(server, "mia")
+    assert mia.call("SET_ROLE", {"user_id": mia_id, "is_monitor": False}).body["code"] == "FORBIDDEN"
+    assert mia.call("MACHINE_LIST").type == "MACHINE_LIST"     # now a monitor
+
+
+# ---- tests 3, 4, 23: join codes and machine tokens ------------------------------------------------
+
+
+def test_a_revoked_join_code_is_refused(server):
+    f = founder_and_org(server)
+    out = f.call("CREATE_JOIN_CODE", {"expires_in_days": 1}).body
+    assert f.call("REVOKE_JOIN_CODE", {"code_id": out["code_id"]}).type == "OK"
+    assert Client(server.port).call("JOIN", {"code": out["code"]}).body["code"] == "INVALID_CODE"
+
+
+def test_a_join_code_carries_the_server_address_and_fingerprint(server):
+    code = founder_and_org(server).call("CREATE_JOIN_CODE", {"expires_in_days": 7}).body["code"]
+    address, fingerprint, secret = code.split("/")
+    assert address == "127.0.0.1:%d" % server.port and fingerprint == server.fingerprint and len(secret) >= 20
+
+
+def test_the_new_computer_appears_to_monitors(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)      # keep the agent's socket open
+    assert f.wait_for("MACHINE_STATUS").body["status"] == "ONLINE"
+    (m,) = f.call("MACHINE_LIST").body["machines"]
+    assert m["hostname"] == "dan-pc" and m["user"] == "dan" and m["status"] == "ONLINE"
+
+
+def test_removing_a_member_revokes_their_computers(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)
+    dan = [m for m in f.call("MEMBERS").body["members"] if m["username"] == "dan"][0]
+    assert f.call("REMOVE_MEMBER", {"user_id": dan["user_id"]}).body["machines_revoked"] == 1
+    assert Client(server.port).call("AGENT_AUTH", creds).body["code"] == "AUTH_FAILED"
+
+
+# ---- tests 9, 13, 17: streaming ----------------------------------------------------------------------
+
+
+def test_watching_starts_the_stream_and_the_server_forwards_it(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)
+    assert f.call("SUBSCRIBE", {"machine_id": creds["machine_id"], "interval_ms": 2000}).type == "OK"
+    assert agent.wait_for("STREAM_START").body["interval_ms"] == 2000
+    assert agent.wait_for("VIEWER_NOTICE").body["viewer_name"] == "noa"
+    agent.conn.send(Message.make("SNAPSHOT", {"seq": 1, "processes": [], "connections": []}))
+    assert f.wait_for("SNAPSHOT").body["seq"] == 1
+    assert f.call("UNSUBSCRIBE", {"machine_id": creds["machine_id"]}).type == "OK"
+    assert agent.wait_for("STREAM_STOP")
+
+
+def test_pausing_sharing_stops_the_stream_and_refuses_new_viewers(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)
+    f.call("SUBSCRIBE", {"machine_id": creds["machine_id"]})
+    agent.conn.send(Message.make("SHARING_UPDATE", {"state": "PAUSED"}))
+    assert agent.wait_for("STREAM_STOP")
+    assert f.wait_for("MACHINE_STATUS").body["status"] in ("PAUSED", "ONLINE")
+    r = f.call("SUBSCRIBE", {"machine_id": creds["machine_id"]})
+    assert r.body["code"] == "SHARING_PAUSED"
+
+
+# ---- control routing -------------------------------------------------------------------------------
+
+
+def test_a_control_command_reaches_the_agent_and_the_result_returns(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)
+    req = Message.make("CONTROL", {"machine_id": creds["machine_id"], "request_id": "r1", "action": "SUSPEND",
+                                   "pid": 123, "create_time": 1.0})
+    f.conn.send(req)
+    got = agent.wait_for("CONTROL")
+    assert got.body["monitor_name"] == "noa" and "machine_id" not in got.body
+    agent.conn.send(Message.make("CONTROL_RESULT", {"request_id": "r1", "status": "OK", "affected": 1}))
+    res = f.wait_for("CONTROL_RESULT")
+    assert res.re == req.id and res.body["status"] == "OK"
+
+
+def test_an_unknown_action_is_refused_and_a_silent_agent_times_out(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)
+    bad = f.call("CONTROL", {"machine_id": creds["machine_id"], "request_id": "r2", "action": "FORMAT_DISK",
+                             "pid": 1, "create_time": 1.0})
+    assert bad.body["code"] == "BAD_MESSAGE"
+    late = f.call("CONTROL", {"machine_id": creds["machine_id"], "request_id": "r3", "action": "KILL",
+                              "pid": 1, "create_time": 1.0})
+    assert late.body["code"] == "TIMEOUT"
+
+
+# ---- transport ----------------------------------------------------------------------------------------
+
+
+def test_a_tls_1_2_client_is_refused(server):
+    with pytest.raises((ssl.SSLError, OSError)):
+        Client(server.port, tls=ssl.TLSVersion.TLSv1_2).call("PING")
+
+
+def test_a_connection_that_never_identifies_is_closed(server):
+    c = Client(server.port)
+    c.call("HELLO", {"protocol_version": 1, "platform": "test"})
+    time.sleep(2.3)
+    assert c.conn.recv(timeout=2) is None
