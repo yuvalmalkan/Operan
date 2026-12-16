@@ -14,7 +14,9 @@ This branch (`v1-implementation`) is the first version of the code, written from
 | `operan/shared/procs.py` | `ProcessKey`, `ProcInfo`, `ConnInfo`, `Snapshot`, `Delta` |
 | `operan/shared/errors.py` | the protocol's error codes and exceptions |
 | `operan/server/db.py` | `Database`, `UserStore`, `OrgStore`, `MachineStore`, `SessionStore` |
-| `operan/server/auth.py` | `AuthService`, `Mailer`, `CertificateManager` |
+| `operan/server/auth.py` | `AuthService` |
+| `operan/server/certs.py` | `CertificateManager` |
+| `operan/server/mailer.py` | `Mailer` |
 | `operan/server/routing.py` | `ConnectionRegistry`, `SubscriptionManager`, `ControlRouter` |
 | `operan/server/server.py` | `ClientHandler`, `OperanServer` |
 | `operan/core/agent.py` | `ProcessSampler`, `StreamPublisher`, `ControlExecutor`, `LocalHistory` |

@@ -16,8 +16,10 @@ from typing import Callable, Dict, Optional
 from ..shared.errors import (AUTH_FAILED, BAD_MESSAGE, FORBIDDEN, INVALID_CODE, NOT_FOUND, UNSUPPORTED_VERSION,
                              BadMessage, OperanError)
 from ..shared.protocol import PROTOCOL_VERSION, FramedConnection, Message
-from .auth import AuthService, CertificateManager, Mailer
+from .auth import AuthService
+from .certs import CertificateManager
 from .db import Database, MachineStore, OrgStore, SessionStore, UserStore
+from .mailer import Mailer
 from .routing import ConnectionRegistry, ControlRouter, SubscriptionManager
 
 log = logging.getLogger("operan.server")

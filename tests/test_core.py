@@ -13,7 +13,7 @@ import websockets
 
 from operan.core.agent import ControlExecutor, LocalHistory, ProcessSampler, mask_cmdline, resolve
 from operan.core.app import AGENT, ConfigStore, CoreApp, ServerLink, UiBridge
-from operan.server.auth import Mailer
+from operan.server.mailer import Mailer
 from operan.server.server import OperanServer
 from operan.shared.errors import CertificateMismatch, OperanError
 from operan.shared.procs import ProcessKey, Snapshot

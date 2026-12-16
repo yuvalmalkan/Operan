@@ -5,7 +5,9 @@ import time
 
 import pytest
 
-from operan.server.auth import Mailer
+from operan.server import auth
+from operan.server.certs import CertificateManager
+from operan.server.mailer import Mailer
 from operan.server.server import OperanServer
 from operan.shared.protocol import FramedConnection, Message
 
@@ -91,6 +93,32 @@ def enroll_agent(server, monitor, owner="dan"):
     agent = Client(server.port)
     assert agent.call("AGENT_AUTH", creds).type == "OK"
     return worker, agent, creds
+
+
+# ---- the server's modules ---------------------------------------------------------------------
+
+
+def test_certificates_and_mail_have_their_own_modules():
+    assert CertificateManager.__module__ == "operan.server.certs" and Mailer.__module__ == "operan.server.mailer"
+    assert not hasattr(auth, "CertificateManager") and auth.Mailer is Mailer      # AuthService only uses it
+
+
+def test_the_certificate_manager_keeps_one_private_key(tmp_path):
+    certs = CertificateManager(str(tmp_path / "keys"))
+    certs.ensure()
+    assert oct(certs.key_path.stat().st_mode & 0o777) == "0o600"
+    fp = certs.fingerprint()
+    certs.ensure()                                   # a second start keeps the same key and certificate
+    assert certs.fingerprint() == fp and len(fp) == 64
+    assert certs.build_ssl_context().minimum_version == ssl.TLSVersion.TLSv1_3
+
+
+def test_the_mailer_without_settings_keeps_the_code_in_dev_mode(monkeypatch):
+    monkeypatch.delenv("OPERAN_GMAIL", raising=False)
+    monkeypatch.delenv("OPERAN_GMAIL_APP_PASSWORD", raising=False)
+    mailer = Mailer.from_env()
+    assert mailer.dev_mode and mailer.send_code("dan@example.com", "123456")
+    assert mailer.outbox == [("dan@example.com", "123456")]
 
 
 # ---- tests 2, 5, 6, 21: accounts --------------------------------------------------------------
