@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
     email_verified INTEGER NOT NULL DEFAULT 0, is_founder INTEGER NOT NULL DEFAULT 0,
     is_monitor INTEGER NOT NULL DEFAULT 0, failed_logins INTEGER NOT NULL DEFAULT 0, delay_until TEXT,
-    created_at TEXT NOT NULL, last_login_at TEXT, removed_at TEXT);
+    created_at TEXT NOT NULL, last_login_at TEXT);
 CREATE TABLE IF NOT EXISTS email_codes (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), code_hash TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
@@ -175,7 +175,7 @@ class UserStore:
 
     def set_role(self, user_id: str, is_monitor: bool) -> bool:
         """Change a member's role. The founder's role cannot change."""
-        return self.db.execute("UPDATE users SET is_monitor = ? WHERE id = ? AND is_founder = 0 AND removed_at IS NULL",
+        return self.db.execute("UPDATE users SET is_monitor = ? WHERE id = ? AND is_founder = 0",
                                (int(is_monitor), user_id)) == 1
 
     def make_founder(self, user_id: str) -> None:
@@ -183,16 +183,29 @@ class UserStore:
 
     def list_members(self) -> List[Dict[str, Any]]:
         out = []
-        for u in self.db.query("SELECT * FROM users WHERE removed_at IS NULL AND email_verified = 1 ORDER BY username"):
+        for u in self.db.query("SELECT * FROM users WHERE email_verified = 1 ORDER BY username"):
             machines = [m["hostname"] for m in self.db.query(
                 "SELECT hostname FROM machines WHERE owner_id = ? AND revoked_at IS NULL", (u["id"],))]
             out.append({"user_id": u["id"], "username": u["username"], "is_founder": bool(u["is_founder"]),
                         "is_monitor": bool(u["is_monitor"]), "machines": machines})
         return out
 
-    def remove(self, user_id: str) -> bool:
-        return self.db.execute("UPDATE users SET removed_at = ? WHERE id = ? AND is_founder = 0 AND removed_at IS NULL",
-                               (iso(now()), user_id)) == 1
+    def remove(self, user_id: str) -> Optional[List[str]]:
+        """Delete a member's account and every row that points at it, all in one transaction: their
+        computers (so the computers' tokens stop working), sessions, email codes and the join codes
+        they created. Returns the ids of the deleted computers, or None if there is no such account
+        or it is the founder's, which can never be removed."""
+        with self.db.transaction():
+            rows = self.db.query("SELECT is_founder FROM users WHERE id = ?", (user_id,))
+            if not rows or rows[0]["is_founder"]:
+                return None
+            machines = [r["id"] for r in self.db.query("SELECT id FROM machines WHERE owner_id = ?", (user_id,))]
+            self.db.execute("DELETE FROM machines WHERE owner_id = ?", (user_id,))
+            self.db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            self.db.execute("DELETE FROM email_codes WHERE user_id = ?", (user_id,))
+            self.db.execute("DELETE FROM join_codes WHERE created_by = ?", (user_id,))
+            self.db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        return machines
 
 
 class OrgStore:
@@ -280,13 +293,6 @@ class MachineStore:
     def touch(self, machine_id: str) -> None:
         self.db.execute("UPDATE machines SET last_seen_at = ? WHERE id = ?", (iso(now()), machine_id))
 
-    def revoke_for_owner(self, user_id: str) -> List[str]:
-        ids = [r["id"] for r in self.db.query("SELECT id FROM machines WHERE owner_id = ? AND revoked_at IS NULL",
-                                              (user_id,))]
-        self.db.execute("UPDATE machines SET revoked_at = ? WHERE owner_id = ? AND revoked_at IS NULL",
-                        (iso(now()), user_id))
-        return ids
-
     def list_all(self) -> List[sqlite3.Row]:
         return self.db.query("SELECT m.*, u.username FROM machines m JOIN users u ON u.id = m.owner_id "
                              "WHERE m.revoked_at IS NULL ORDER BY m.hostname")
@@ -314,7 +320,3 @@ class SessionStore:
 
     def revoke(self, token: str) -> None:
         self.db.execute("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?", (iso(now()), sha256_hex(token)))
-
-    def revoke_all(self, user_id: str) -> None:
-        self.db.execute("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-                        (iso(now()), user_id))

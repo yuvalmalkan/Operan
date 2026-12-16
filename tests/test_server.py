@@ -212,12 +212,66 @@ def test_the_new_computer_appears_to_monitors(server):
     assert m["hostname"] == "dan-pc" and m["user"] == "dan" and m["status"] == "ONLINE"
 
 
-def test_removing_a_member_revokes_their_computers(server):
+def member_id(founder, name):
+    return [m for m in founder.call("MEMBERS").body["members"] if m["username"] == name][0]["user_id"]
+
+
+def rows_of(server, user_id):
+    """How many rows of each table point at the account."""
+    return {table: server.db.query("SELECT COUNT(*) AS n FROM %s WHERE %s = ?" % (table, column), (user_id,))[0]["n"]
+            for table, column in (("users", "id"), ("machines", "owner_id"), ("sessions", "user_id"),
+                                  ("email_codes", "user_id"), ("join_codes", "created_by"))}
+
+
+NOTHING_LEFT = {"users": 0, "machines": 0, "sessions": 0, "email_codes": 0, "join_codes": 0}
+
+
+def closed_by_server(client, timeout=3):
+    end = time.time() + timeout
+    while time.time() < end:
+        if client.conn.recv(timeout=end - time.time()) is None:
+            return True
+    return False
+
+
+def test_removing_a_member_deletes_the_account_and_everything_tied_to_it(server):
     f = founder_and_org(server)
     worker, agent, creds = enroll_agent(server, f)
-    dan = [m for m in f.call("MEMBERS").body["members"] if m["username"] == "dan"][0]
-    assert f.call("REMOVE_MEMBER", {"user_id": dan["user_id"]}).body["machines_revoked"] == 1
+    session = Client(server.port).call("LOGIN", {"identifier": "dan", "password": STRONG}).body["session_token"]
+    dan_id = member_id(f, "dan")
+    before = rows_of(server, dan_id)
+    assert before["users"] == before["machines"] == 1 and before["sessions"] == 2 and before["email_codes"] == 1
+    assert server.db.query("PRAGMA foreign_keys")[0][0] == 1
+    assert "removed_at" not in {r["name"] for r in server.db.query("PRAGMA table_info(users)")}
+
+    r = f.call("REMOVE_MEMBER", {"user_id": dan_id})
+    assert r.type == "OK" and r.body["machines_removed"] == 1
+    assert rows_of(server, dan_id) == NOTHING_LEFT                    # the row is really gone, and nothing dangles
+    assert closed_by_server(worker) and closed_by_server(agent)        # the app and the computer are disconnected
+    assert "dan" not in [m["username"] for m in f.call("MEMBERS").body["members"]]
+    assert f.call("MACHINE_LIST").body["machines"] == []
+
+    # The computer's token and the old session stop working, and logging in looks like a wrong password.
     assert Client(server.port).call("AGENT_AUTH", creds).body["code"] == "AUTH_FAILED"
+    assert Client(server.port).call("LOGIN", {"resume_token": session}).body["code"] == "AUTH_FAILED"
+    removed = Client(server.port).call("LOGIN", {"identifier": "dan", "password": STRONG}).body
+    wrong = Client(server.port).call("LOGIN", {"identifier": "noa", "password": "wrong password 9"}).body
+    assert removed == wrong == {"code": "AUTH_FAILED", "message": "wrong username or password"}
+
+
+def test_the_founder_is_never_removed_and_a_removed_monitors_join_codes_stop_working(server):
+    f = founder_and_org(server)
+    assert f.call("REMOVE_MEMBER", {"user_id": member_id(f, "noa")}).body["code"] == "NOT_FOUND"
+    assert f.call("REMOVE_MEMBER", {"user_id": "no-such-user"}).body["code"] == "NOT_FOUND"
+    assert login(server, "noa")                                       # the founder's account is untouched
+    signup(server, "mia").close()
+    mia_id = member_id(f, "mia")
+    assert f.call("SET_ROLE", {"user_id": mia_id, "is_monitor": True}).type == "OK"
+    mia = login(server, "mia")
+    code = mia.call("CREATE_JOIN_CODE", {"expires_in_days": 7}).body["code"]
+    assert f.call("REMOVE_MEMBER", {"user_id": mia_id}).body["machines_removed"] == 0
+    assert rows_of(server, mia_id) == NOTHING_LEFT and closed_by_server(mia)
+    assert Client(server.port).call("JOIN", {"code": code}).body["code"] == "INVALID_CODE"
 
 
 # ---- tests 9, 13, 17: streaming ----------------------------------------------------------------------

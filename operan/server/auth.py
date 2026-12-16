@@ -71,8 +71,8 @@ class AuthService:
             ok = user is not None
         except (VerifyMismatchError, VerificationError, InvalidHashError):
             ok = False
-        if not ok or user["removed_at"] is not None:
-            if user is not None and user["removed_at"] is None:
+        if not ok:
+            if user is not None:
                 self.users.record_failure(user["id"])
             raise OperanError(AUTH_FAILED, "wrong username or password")
         if not user["email_verified"]:

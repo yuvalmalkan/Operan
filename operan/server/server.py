@@ -163,7 +163,7 @@ class ClientHandler:
 
     def _guest_user(self, identifier: str):
         user = self.server.users.find_by_identifier(identifier)
-        if user is None or user["removed_at"] is not None:
+        if user is None:
             raise OperanError(INVALID_CODE, "wrong or expired code")
         return user
 
@@ -182,6 +182,7 @@ class ClientHandler:
     def _set_user(self, user) -> None:
         self.user = user
         self.role = FOUNDER if user["is_founder"] else MONITOR if user["is_monitor"] else MONITORED
+        self.server.registry.add_user(user["id"], self)
         if self.role in WATCHERS:
             self.server.registry.add_monitor(user["id"], self)
 
@@ -190,7 +191,7 @@ class ClientHandler:
         if b.get("resume_token"):
             uid = self.server.sessions.resume(b["resume_token"])
             user = self.server.users.get(uid) if uid else None
-            if user is None or user["removed_at"] is not None:
+            if user is None:
                 raise OperanError(AUTH_FAILED, "session expired")
             token = b["resume_token"]
         else:
@@ -237,7 +238,7 @@ class ClientHandler:
     def handle_agent_auth(self, msg: Message) -> None:
         row = self.server.machines.authenticate(msg.body["machine_id"], msg.body["machine_token"])
         owner = self.server.users.get(row["owner_id"]) if row is not None else None
-        if row is None or owner is None or owner["removed_at"] is not None:
+        if row is None or owner is None:
             raise OperanError(AUTH_FAILED, "unknown or revoked computer")
         self.role, self.machine_id, self.user = AGENT, row["id"], owner
         self.server.registry.add_agent(row["id"], self)
@@ -264,13 +265,13 @@ class ClientHandler:
         self.try_send(msg.reply("OK", {}))
 
     def handle_remove_member(self, msg: Message) -> None:
+        """Delete the member's account and everything tied to it, then close their open connections."""
         uid = msg.body["user_id"]
-        if not self.server.users.remove(uid):
+        machines = self.server.users.remove(uid)
+        if machines is None:
             raise OperanError(NOT_FOUND, "no such member, or the founder")
-        machines = self.server.machines.revoke_for_owner(uid)
-        self.server.sessions.revoke_all(uid)
         self.server.registry.disconnect_user(uid, machines)
-        self.try_send(msg.reply("OK", {"machines_revoked": len(machines)}))
+        self.try_send(msg.reply("OK", {"machines_removed": len(machines)}))
 
     def handle_machine_list(self, msg: Message) -> None:
         reg = self.server.registry

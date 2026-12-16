@@ -17,11 +17,13 @@ SILENT_AFTER_S = 30.0
 
 
 class ConnectionRegistry:
-    """The open connections: agents by machine id and monitors by user id."""
+    """The open connections: agents by machine id, monitors by user id, and every logged-in
+    connection by user id (so a removed member can be disconnected everywhere)."""
 
     def __init__(self):
         self.agents: Dict[str, "ClientHandler"] = {}
         self.monitors: Dict[str, Set["ClientHandler"]] = {}
+        self.users: Dict[str, Set["ClientHandler"]] = {}
         self.last_seen: Dict["ClientHandler", float] = {}
         self.lock = threading.Lock()
 
@@ -33,6 +35,11 @@ class ConnectionRegistry:
             self.last_seen[handler] = time.monotonic()
         if old is not None and old is not handler:
             old.close()
+
+    def add_user(self, user_id: str, handler: "ClientHandler") -> None:
+        """Remember a connection that logged in, whatever its role."""
+        with self.lock:
+            self.users.setdefault(user_id, set()).add(handler)
 
     def add_monitor(self, user_id: str, handler: "ClientHandler") -> None:
         with self.lock:
@@ -50,10 +57,11 @@ class ConnectionRegistry:
             for mid, h in list(self.agents.items()):
                 if h is handler:
                     del self.agents[mid]
-            for uid, hs in list(self.monitors.items()):
-                hs.discard(handler)
-                if not hs:
-                    del self.monitors[uid]
+            for by_user in (self.monitors, self.users):
+                for uid, hs in list(by_user.items()):
+                    hs.discard(handler)
+                    if not hs:
+                        del by_user[uid]
 
     def get_agent(self, machine_id: str) -> Optional["ClientHandler"]:
         with self.lock:
@@ -75,8 +83,9 @@ class ConnectionRegistry:
             h.close()
 
     def disconnect_user(self, user_id: str, machine_ids=()) -> None:
+        """Close every connection of a removed member: their logged-in apps and their computers' agents."""
         with self.lock:
-            targets = list(self.monitors.get(user_id, ())) + [self.agents[m] for m in machine_ids if m in self.agents]
+            targets = set(self.users.get(user_id, ())) | {self.agents[m] for m in machine_ids if m in self.agents}
         for h in targets:
             h.close()
 
