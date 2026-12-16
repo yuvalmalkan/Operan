@@ -7,7 +7,8 @@ import time
 from typing import TYPE_CHECKING, Callable, Dict, Optional, Set, Tuple
 
 from ..shared.errors import MACHINE_OFFLINE, SHARING_PAUSED, TIMEOUT, OperanError, SendTimeout
-from ..shared.protocol import CONTROL_ACTIONS, Message
+from ..shared.protocol import (CONTROL, CONTROL_ACTIONS, ERROR, MACHINE_STATUS, RESYNC, STREAM_START, STREAM_STOP,
+                               VIEWER_NOTICE, Message)
 
 if TYPE_CHECKING:   # pragma: no cover
     from .server import ClientHandler
@@ -110,11 +111,11 @@ class SubscriptionManager:
             first = not viewers
             viewers.add(handler)
         if first:
-            agent.try_send(Message.make("STREAM_START", {"interval_ms": interval_ms}))
+            agent.try_send(Message.make(STREAM_START, {"interval_ms": interval_ms}))
         else:
             # A late viewer needs a full picture to start from.
-            agent.try_send(Message.make("RESYNC", {}))
-        agent.try_send(Message.make("VIEWER_NOTICE", {"watching": True, "viewer_name": handler.username}))
+            agent.try_send(Message.make(RESYNC, {}))
+        agent.try_send(Message.make(VIEWER_NOTICE, {"watching": True, "viewer_name": handler.username}))
 
     def unsubscribe(self, machine_id: str, handler: "ClientHandler") -> None:
         with self.lock:
@@ -127,9 +128,9 @@ class SubscriptionManager:
                 del self.viewers[machine_id]
         agent = self.registry.get_agent(machine_id)
         if agent is not None:
-            agent.try_send(Message.make("VIEWER_NOTICE", {"watching": False, "viewer_name": handler.username}))
+            agent.try_send(Message.make(VIEWER_NOTICE, {"watching": False, "viewer_name": handler.username}))
             if last:
-                agent.try_send(Message.make("STREAM_STOP", {}))
+                agent.try_send(Message.make(STREAM_STOP, {}))
 
     def unsubscribe_everywhere(self, handler: "ClientHandler") -> None:
         with self.lock:
@@ -157,7 +158,7 @@ class SubscriptionManager:
         with self.lock:
             viewers = self.viewers.pop(machine_id, set())
         for v in viewers:
-            v.try_send(Message.make("MACHINE_STATUS", {"machine_id": machine_id, "status": reason}))
+            v.try_send(Message.make(MACHINE_STATUS, {"machine_id": machine_id, "status": reason}))
 
 
 class ControlRouter:
@@ -176,7 +177,7 @@ class ControlRouter:
     def forward(self, msg: Message, monitor: "ClientHandler") -> None:
         body = dict(msg.body)
         machine_id = body.pop("machine_id", None)
-        if msg.type == "CONTROL" and body.get("action") not in self.allowed_actions:
+        if msg.type == CONTROL and body.get("action") not in self.allowed_actions:
             raise OperanError("BAD_MESSAGE", "unknown action")
         agent = self.registry.get_agent(machine_id or "")
         if agent is None:
@@ -185,7 +186,7 @@ class ControlRouter:
             raise OperanError(SHARING_PAUSED, "the employee paused sharing")
         request_id = body.get("request_id") or msg.id
         body["request_id"] = request_id
-        if msg.type == "CONTROL":
+        if msg.type == CONTROL:
             body["monitor_name"] = monitor.username     # the agent shows who acted; the monitor cannot fake it
         timer = threading.Timer(self.timeout, self.on_timeout, args=(request_id,))
         timer.daemon = True
@@ -209,5 +210,5 @@ class ControlRouter:
             entry = self.pending.pop(request_id, None)
         if entry is not None:
             monitor, _timer, original_id = entry
-            monitor.try_send(Message.make("ERROR", {"code": TIMEOUT, "message": "the agent did not answer in time"},
-                                          re=original_id))
+            monitor.try_send(Message.make(ERROR, {"code": TIMEOUT, "message": "the agent did not answer in time"},
+                                        re=original_id))

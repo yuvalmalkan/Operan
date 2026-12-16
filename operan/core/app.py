@@ -20,7 +20,11 @@ from websockets.asyncio.server import serve
 
 from ..shared.errors import TIMEOUT, CertificateMismatch, OperanError
 from ..shared.procs import ProcessKey
-from ..shared.protocol import PROTOCOL_VERSION, AsyncFramedConnection, Message
+from ..shared.protocol import (AGENT_AUTH, CONTROL, CONTROL_RESULT, CREATE_JOIN_CODE, DELTA, DETAILS, DETAILS_REQ,
+                               ERROR, HELLO, LOGOUT, MACHINE_LIST, MACHINE_STATUS, MEMBERS, PING, PROTOCOL_VERSION,
+                               REMOVE_MEMBER, RESYNC, REVOKE_JOIN_CODE, SET_ROLE, SHARING_UPDATE, SNAPSHOT,
+                               STREAM_START, STREAM_STOP, SUBSCRIBE, UNSUBSCRIBE, VIEWER_NOTICE, AsyncFramedConnection,
+                               Message)
 from .agent import ControlExecutor, LocalHistory, ProcessSampler, StreamPublisher
 
 log = logging.getLogger("operan.core")
@@ -256,8 +260,11 @@ class UiBridge:
 
 
 # Server messages a monitor's UI may send through the bridge.
-MONITOR_REQUESTS = {"MACHINE_LIST", "SUBSCRIBE", "UNSUBSCRIBE", "CONTROL", "DETAILS_REQ", "RESYNC",
-                    "CREATE_JOIN_CODE", "REVOKE_JOIN_CODE", "MEMBERS", "SET_ROLE", "REMOVE_MEMBER", "LOGOUT"}
+MONITOR_REQUESTS = {MACHINE_LIST, SUBSCRIBE, UNSUBSCRIBE, CONTROL, DETAILS_REQ, RESYNC,
+                    CREATE_JOIN_CODE, REVOKE_JOIN_CODE, MEMBERS, SET_ROLE, REMOVE_MEMBER, LOGOUT}
+# The name of the bridge event the UI gets for each server message passed on to it.
+UI_EVENTS = {SNAPSHOT: "snapshot", DELTA: "delta", MACHINE_STATUS: "machine_status", CONTROL_RESULT: "control_result",
+             DETAILS: "details", ERROR: "error", VIEWER_NOTICE: "viewer_notice"}
 
 
 class CoreApp:
@@ -287,8 +294,7 @@ class CoreApp:
             self.executor.notify = lambda e, d: asyncio.run_coroutine_threadsafe(self.bridge.notify(e, d), loop)
         await self.bridge.start()
         self._register_bridge_methods()
-        for t in ("STREAM_START", "STREAM_STOP", "RESYNC", "CONTROL", "DETAILS_REQ", "VIEWER_NOTICE",
-                  "SNAPSHOT", "DELTA", "MACHINE_STATUS", "CONTROL_RESULT", "DETAILS", "ERROR"):
+        for t in (STREAM_START, STREAM_STOP, RESYNC, CONTROL, DETAILS_REQ, *UI_EVENTS):
             self.link.handlers[t] = self.handle_server_message
         await self.link.connect(self.config.server_address, self.config.fingerprint)
         task = asyncio.create_task(self.link.run_forever(self._on_connected))
@@ -301,48 +307,48 @@ class CoreApp:
             await self.shutdown()
 
     async def _on_connected(self) -> None:
-        await self.link.send(Message.make("HELLO", {"protocol_version": PROTOCOL_VERSION,
-                                                    "platform": platform.system()}))
+        await self.link.send(Message.make(HELLO, {"protocol_version": PROTOCOL_VERSION,
+                                                  "platform": platform.system()}))
         if self.mode == AGENT:
             creds = self.config.read_token()
             if creds is not None:
-                await self.link.send(Message.make("AGENT_AUTH", {"machine_id": creds[0], "machine_token": creds[1]}))
+                await self.link.send(Message.make(AGENT_AUTH, {"machine_id": creds[0], "machine_token": creds[1]}))
 
     async def _heartbeat(self) -> None:
         while True:
             await asyncio.sleep(10)
             if self.link.conn is not None:
                 try:
-                    await self.link.send(Message.make("PING"))
+                    await self.link.send(Message.make(PING))
                 except (OSError, OperanError):
                     pass
 
     async def handle_server_message(self, msg: Message) -> None:
         """Stream and control messages go to the agent's parts; everything else to the UI."""
         if self.mode == AGENT:
-            if msg.type == "STREAM_START" and self.sharing == "ACTIVE":
+            if msg.type == STREAM_START and self.sharing == "ACTIVE":
                 await self.publisher.start(int(msg.body.get("interval_ms", 2000)))
-            elif msg.type == "STREAM_STOP":
+            elif msg.type == STREAM_STOP:
                 await self.publisher.stop()
-            elif msg.type == "RESYNC" and self.publisher.task is not None:
+            elif msg.type == RESYNC and self.publisher.task is not None:
                 await self.publisher.resync()
-            elif msg.type == "CONTROL":
+            elif msg.type == CONTROL:
                 b = msg.body
                 result = await asyncio.to_thread(self.executor.execute, b["request_id"], b["action"],
                                                  ProcessKey(b["pid"], b["create_time"]), b.get("monitor_name", "?"))
-                await self.link.send(Message.make("CONTROL_RESULT", result))
-            elif msg.type == "DETAILS_REQ":
+                await self.link.send(Message.make(CONTROL_RESULT, result))
+            elif msg.type == DETAILS_REQ:
                 b = msg.body
                 try:
                     details = await asyncio.to_thread(self.sampler.details, ProcessKey(b["pid"], b["create_time"]))
                 except OperanError as e:
                     details = {"error": e.code}
-                await self.link.send(Message.make("DETAILS", {"request_id": b.get("request_id"), **details}))
-            elif msg.type == "VIEWER_NOTICE":
+                await self.link.send(Message.make(DETAILS, {"request_id": b.get("request_id"), **details}))
+            elif msg.type == VIEWER_NOTICE:
                 self.history.log_view(msg.body.get("viewer_name", "?"), bool(msg.body.get("watching")))
-                await self.bridge.notify("viewer_notice", msg.body)
+                await self.bridge.notify(UI_EVENTS[VIEWER_NOTICE], msg.body)
             return
-        await self.bridge.notify(msg.type.lower(), msg.body)
+        await self.bridge.notify(UI_EVENTS.get(msg.type, msg.type), msg.body)
 
     def _register_bridge_methods(self) -> None:
         async def status(_p):
@@ -355,7 +361,7 @@ class CoreApp:
             self.sharing = "PAUSED" if p.get("paused") else "ACTIVE"
             if self.sharing == "PAUSED":
                 await self.publisher.stop()
-            await self.link.send(Message.make("SHARING_UPDATE", {"state": self.sharing}))
+            await self.link.send(Message.make(SHARING_UPDATE, {"state": self.sharing}))
             return {"sharing": self.sharing}
 
         async def request(p):

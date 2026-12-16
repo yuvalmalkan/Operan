@@ -15,7 +15,12 @@ from typing import Callable, Dict, Optional
 
 from ..shared.errors import (AUTH_FAILED, BAD_MESSAGE, FORBIDDEN, INVALID_CODE, NOT_FOUND, UNSUPPORTED_VERSION,
                              BadMessage, OperanError)
-from ..shared.protocol import PROTOCOL_VERSION, FramedConnection, Message
+from ..shared.protocol import (AGENT_AUTH, CONTROL, CONTROL_RESULT, CREATE_JOIN_CODE, CREATE_ORG, DELTA, DETAILS,
+                               DETAILS_REQ, ENROLL, ENROLL_OK, ERROR, HELLO, HELLO_ACK, JOIN, JOIN_CONFIRM, JOIN_INFO,
+                               LOGIN, LOGIN_OK, LOGOUT, MACHINE_LIST, MACHINE_STATUS, MEMBERS, OK, PING, PONG,
+                               PROTOCOL_VERSION, REGISTER, REMOVE_MEMBER, RESEND_CODE, RESYNC, REVOKE_JOIN_CODE,
+                               SET_ROLE, SHARING_UPDATE, SNAPSHOT, STREAM_STOP, SUBSCRIBE, UNSUBSCRIBE, VERIFY_EMAIL,
+                               FramedConnection, Message)
 from .auth import AuthService
 from .certs import CertificateManager
 from .db import Database, MachineStore, OrgStore, SessionStore, UserStore
@@ -34,15 +39,15 @@ CONSENT_TEXT = ("Operan will let the organization's IT team see the processes an
 
 # Which roles may send each message type. Anything else gets ERROR FORBIDDEN.
 PERMISSIONS: Dict[str, set] = {
-    "HELLO": {GUEST, MONITORED, MONITOR, FOUNDER, AGENT}, "PING": {GUEST, MONITORED, MONITOR, FOUNDER, AGENT},
-    "REGISTER": {GUEST}, "VERIFY_EMAIL": {GUEST}, "RESEND_CODE": {GUEST}, "LOGIN": {GUEST},
-    "JOIN": {GUEST, MONITORED, MONITOR, FOUNDER}, "JOIN_CONFIRM": {GUEST, MONITORED, MONITOR, FOUNDER},
-    "AGENT_AUTH": {GUEST}, "LOGOUT": LOGGED_IN, "CREATE_ORG": LOGGED_IN, "ENROLL": LOGGED_IN,
-    "CREATE_JOIN_CODE": WATCHERS, "REVOKE_JOIN_CODE": WATCHERS,
-    "MEMBERS": {FOUNDER}, "SET_ROLE": {FOUNDER}, "REMOVE_MEMBER": {FOUNDER},
-    "MACHINE_LIST": WATCHERS, "SUBSCRIBE": WATCHERS, "UNSUBSCRIBE": WATCHERS, "CONTROL": WATCHERS,
-    "DETAILS_REQ": WATCHERS, "RESYNC": WATCHERS,
-    "SHARING_UPDATE": {AGENT}, "SNAPSHOT": {AGENT}, "DELTA": {AGENT}, "DETAILS": {AGENT}, "CONTROL_RESULT": {AGENT},
+    HELLO: {GUEST, MONITORED, MONITOR, FOUNDER, AGENT}, PING: {GUEST, MONITORED, MONITOR, FOUNDER, AGENT},
+    REGISTER: {GUEST}, VERIFY_EMAIL: {GUEST}, RESEND_CODE: {GUEST}, LOGIN: {GUEST},
+    JOIN: {GUEST, MONITORED, MONITOR, FOUNDER}, JOIN_CONFIRM: {GUEST, MONITORED, MONITOR, FOUNDER},
+    AGENT_AUTH: {GUEST}, LOGOUT: LOGGED_IN, CREATE_ORG: LOGGED_IN, ENROLL: LOGGED_IN,
+    CREATE_JOIN_CODE: WATCHERS, REVOKE_JOIN_CODE: WATCHERS,
+    MEMBERS: {FOUNDER}, SET_ROLE: {FOUNDER}, REMOVE_MEMBER: {FOUNDER},
+    MACHINE_LIST: WATCHERS, SUBSCRIBE: WATCHERS, UNSUBSCRIBE: WATCHERS, CONTROL: WATCHERS,
+    DETAILS_REQ: WATCHERS, RESYNC: WATCHERS,
+    SHARING_UPDATE: {AGENT}, SNAPSHOT: {AGENT}, DELTA: {AGENT}, DETAILS: {AGENT}, CONTROL_RESULT: {AGENT},
 }
 
 
@@ -58,18 +63,18 @@ class ClientHandler:
         self.hello_deadline = time.monotonic() + hello_timeout
         self.session_token: Optional[str] = None
         self._handlers: Dict[str, Callable[[Message], None]] = {
-            "HELLO": self.handle_hello, "PING": self.handle_ping, "REGISTER": self.handle_register,
-            "VERIFY_EMAIL": self.handle_verify_email, "RESEND_CODE": self.handle_resend_code,
-            "LOGIN": self.handle_login, "LOGOUT": self.handle_logout, "CREATE_ORG": self.handle_create_org,
-            "JOIN": self.handle_join, "JOIN_CONFIRM": self.handle_join, "ENROLL": self.handle_enroll,
-            "AGENT_AUTH": self.handle_agent_auth, "CREATE_JOIN_CODE": self.handle_join_code,
-            "REVOKE_JOIN_CODE": self.handle_join_code, "MEMBERS": self.handle_members,
-            "SET_ROLE": self.handle_set_role, "REMOVE_MEMBER": self.handle_remove_member,
-            "MACHINE_LIST": self.handle_machine_list, "SUBSCRIBE": self.handle_subscribe,
-            "UNSUBSCRIBE": self.handle_subscribe, "CONTROL": self.handle_control, "DETAILS_REQ": self.handle_control,
-            "RESYNC": self.handle_resync, "SHARING_UPDATE": self.handle_sharing,
-            "SNAPSHOT": self.handle_stream, "DELTA": self.handle_stream, "DETAILS": self.handle_result,
-            "CONTROL_RESULT": self.handle_result,
+            HELLO: self.handle_hello, PING: self.handle_ping, REGISTER: self.handle_register,
+            VERIFY_EMAIL: self.handle_verify_email, RESEND_CODE: self.handle_resend_code,
+            LOGIN: self.handle_login, LOGOUT: self.handle_logout, CREATE_ORG: self.handle_create_org,
+            JOIN: self.handle_join, JOIN_CONFIRM: self.handle_join, ENROLL: self.handle_enroll,
+            AGENT_AUTH: self.handle_agent_auth, CREATE_JOIN_CODE: self.handle_join_code,
+            REVOKE_JOIN_CODE: self.handle_join_code, MEMBERS: self.handle_members,
+            SET_ROLE: self.handle_set_role, REMOVE_MEMBER: self.handle_remove_member,
+            MACHINE_LIST: self.handle_machine_list, SUBSCRIBE: self.handle_subscribe,
+            UNSUBSCRIBE: self.handle_subscribe, CONTROL: self.handle_control, DETAILS_REQ: self.handle_control,
+            RESYNC: self.handle_resync, SHARING_UPDATE: self.handle_sharing,
+            SNAPSHOT: self.handle_stream, DELTA: self.handle_stream, DETAILS: self.handle_result,
+            CONTROL_RESULT: self.handle_result,
         }
 
     @property
@@ -93,7 +98,7 @@ class ClientHandler:
                         break
                     continue
                 except BadMessage as e:
-                    self.try_send(Message.make("ERROR", e.to_body()))
+                    self.try_send(Message.make(ERROR, e.to_body()))
                     if self.conn.closed:
                         break
                     continue
@@ -108,7 +113,7 @@ class ClientHandler:
 
     def dispatch(self, msg: Message) -> None:
         if self.role not in PERMISSIONS.get(msg.type, set()):
-            self.try_send(msg.reply("ERROR", {"code": FORBIDDEN, "message": "not allowed for %s" % self.role}))
+            self.try_send(msg.reply(ERROR, {"code": FORBIDDEN, "message": "not allowed for %s" % self.role}))
             return
         handler = self._handlers.get(msg.type)
         try:
@@ -116,10 +121,10 @@ class ClientHandler:
                 raise OperanError(BAD_MESSAGE, "the server does not take %s" % msg.type)
             handler(msg)
         except OperanError as e:
-            self.try_send(msg.reply("ERROR", e.to_body()))
+            self.try_send(msg.reply(ERROR, e.to_body()))
         except Exception:        # a bug must not kill the connection silently
             log.exception("handler for %s failed", msg.type)
-            self.try_send(msg.reply("ERROR", {"code": BAD_MESSAGE, "message": "internal error"}))
+            self.try_send(msg.reply(ERROR, {"code": BAD_MESSAGE, "message": "internal error"}))
 
     def try_send(self, msg: Message) -> bool:
         try:
@@ -138,8 +143,8 @@ class ClientHandler:
         srv.subscriptions.unsubscribe_everywhere(self)
         if self.role == AGENT and self.machine_id and srv.registry.get_agent(self.machine_id) is None:
             srv.subscriptions.drop_machine(self.machine_id, "OFFLINE")
-            srv.registry.broadcast_to_monitors(Message.make("MACHINE_STATUS", {"machine_id": self.machine_id,
-                                                                                "status": "OFFLINE"}))
+            srv.registry.broadcast_to_monitors(Message.make(MACHINE_STATUS, {"machine_id": self.machine_id,
+                                                                              "status": "OFFLINE"}))
         self.conn.close()
 
     # ---- handlers -----------------------------------------------------------------------------
@@ -148,18 +153,18 @@ class ClientHandler:
         if msg.body["protocol_version"] != PROTOCOL_VERSION:
             raise OperanError(UNSUPPORTED_VERSION, "server speaks version %d" % PROTOCOL_VERSION)
         org = self.server.orgs.get_org()
-        self.try_send(msg.reply("HELLO_ACK", {"protocol_version": PROTOCOL_VERSION, "heartbeat_sec": HEARTBEAT_S,
-                                              "org_name": org["name"] if org else None}))
+        self.try_send(msg.reply(HELLO_ACK, {"protocol_version": PROTOCOL_VERSION, "heartbeat_sec": HEARTBEAT_S,
+                                            "org_name": org["name"] if org else None}))
 
     def handle_ping(self, msg: Message) -> None:
         if self.machine_id:
             self.server.machines.touch(self.machine_id)
-        self.try_send(msg.reply("PONG", {}))
+        self.try_send(msg.reply(PONG, {}))
 
     def handle_register(self, msg: Message) -> None:
         b = msg.body
         self.server.auth.register(b["username"], b["email"], b["password"])
-        self.try_send(msg.reply("OK", {"message": "a verification code was sent to your email"}))
+        self.try_send(msg.reply(OK, {"message": "a verification code was sent to your email"}))
 
     def _guest_user(self, identifier: str):
         user = self.server.users.find_by_identifier(identifier)
@@ -171,13 +176,13 @@ class ClientHandler:
         user = self._guest_user(msg.body["identifier"])
         if not self.server.auth.verify_email(user["id"], msg.body["code"]):
             raise OperanError(INVALID_CODE, "wrong or expired code")
-        self.try_send(msg.reply("OK", {"verified": True}))
+        self.try_send(msg.reply(OK, {"verified": True}))
 
     def handle_resend_code(self, msg: Message) -> None:
         user = self.server.users.find_by_identifier(msg.body["identifier"])
         if user is not None and not user["email_verified"]:
             self.server.auth.send_code(user["id"])
-        self.try_send(msg.reply("OK", {}))      # the same answer whether or not the account exists
+        self.try_send(msg.reply(OK, {}))        # the same answer whether or not the account exists
 
     def _set_user(self, user) -> None:
         self.user = user
@@ -201,32 +206,32 @@ class ClientHandler:
                                                  self.conn.peer[0] if self.conn.peer else "")
         self.session_token = token
         self._set_user(user)
-        self.try_send(msg.reply("LOGIN_OK", {"user_id": user["id"], "username": user["username"],
-                                             "is_founder": bool(user["is_founder"]),
-                                             "is_monitor": bool(user["is_monitor"]), "session_token": token}))
+        self.try_send(msg.reply(LOGIN_OK, {"user_id": user["id"], "username": user["username"],
+                                           "is_founder": bool(user["is_founder"]),
+                                           "is_monitor": bool(user["is_monitor"]), "session_token": token}))
 
     def handle_logout(self, msg: Message) -> None:
         if self.session_token:
             self.server.sessions.revoke(self.session_token)
-        self.try_send(msg.reply("OK", {}))
+        self.try_send(msg.reply(OK, {}))
         self.close()
 
     def handle_create_org(self, msg: Message) -> None:
         self.server.orgs.create_org(msg.body["org_name"], self.server.fingerprint)
         self.server.users.make_founder(self.user["id"])
         self._set_user(self.server.users.get(self.user["id"]))
-        self.try_send(msg.reply("OK", {"org_name": msg.body["org_name"], "is_founder": True}))
+        self.try_send(msg.reply(OK, {"org_name": msg.body["org_name"], "is_founder": True}))
 
     def handle_join(self, msg: Message) -> None:
         """JOIN shows the organization and the consent text; JOIN_CONFIRM records the consent."""
         if not self.server.orgs.check_join_code(msg.body["code"]):
             raise OperanError(INVALID_CODE, "the join code is wrong, expired or revoked")
         org = self.server.orgs.get_org()
-        if msg.type == "JOIN":
-            self.try_send(msg.reply("JOIN_INFO", {"org_name": org["name"], "consent": CONSENT_TEXT}))
+        if msg.type == JOIN:
+            self.try_send(msg.reply(JOIN_INFO, {"org_name": org["name"], "consent": CONSENT_TEXT}))
         else:
             self.server.orgs.use_join_code(msg.body["code"])
-            self.try_send(msg.reply("OK", {"consented": True}))
+            self.try_send(msg.reply(OK, {"consented": True}))
 
     def handle_enroll(self, msg: Message) -> None:
         """Register the computer of a member who already joined. The logged-in session is the
@@ -235,7 +240,7 @@ class ClientHandler:
             raise OperanError(FORBIDDEN, "there is no organization to join yet")
         b, os_ = msg.body, msg.body["os"]
         out = self.server.machines.enroll(self.user["id"], b["hostname"], os_["family"], os_["version"], os_["arch"])
-        self.try_send(msg.reply("ENROLL_OK", out))
+        self.try_send(msg.reply(ENROLL_OK, out))
 
     def handle_agent_auth(self, msg: Message) -> None:
         row = self.server.machines.authenticate(msg.body["machine_id"], msg.body["machine_token"])
@@ -245,26 +250,26 @@ class ClientHandler:
         self.role, self.machine_id, self.user = AGENT, row["id"], owner
         self.server.registry.add_agent(row["id"], self)
         self.server.machines.touch(row["id"])
-        self.try_send(msg.reply("OK", {"machine_id": row["id"], "sharing": row["sharing"]}))
-        self.server.registry.broadcast_to_monitors(Message.make("MACHINE_STATUS", {
+        self.try_send(msg.reply(OK, {"machine_id": row["id"], "sharing": row["sharing"]}))
+        self.server.registry.broadcast_to_monitors(Message.make(MACHINE_STATUS, {
             "machine_id": row["id"], "status": "ONLINE" if row["sharing"] == "ACTIVE" else "PAUSED"}))
 
     def handle_join_code(self, msg: Message) -> None:
-        if msg.type == "CREATE_JOIN_CODE":
-            self.try_send(msg.reply("OK", self.server.orgs.create_join_code(self.user["id"],
-                                                                            msg.body["expires_in_days"])))
+        if msg.type == CREATE_JOIN_CODE:
+            self.try_send(msg.reply(OK, self.server.orgs.create_join_code(self.user["id"],
+                                                                          msg.body["expires_in_days"])))
         else:
             if not self.server.orgs.revoke_join_code(msg.body["code_id"]):
                 raise OperanError(NOT_FOUND, "no such active code")
-            self.try_send(msg.reply("OK", {}))
+            self.try_send(msg.reply(OK, {}))
 
     def handle_members(self, msg: Message) -> None:
-        self.try_send(msg.reply("MEMBERS", {"members": self.server.users.list_members()}))
+        self.try_send(msg.reply(MEMBERS, {"members": self.server.users.list_members()}))
 
     def handle_set_role(self, msg: Message) -> None:
         if not self.server.users.set_role(msg.body["user_id"], msg.body["is_monitor"]):
             raise OperanError(NOT_FOUND, "no such member, or the founder")
-        self.try_send(msg.reply("OK", {}))
+        self.try_send(msg.reply(OK, {}))
 
     def handle_remove_member(self, msg: Message) -> None:
         """Delete the member's account and everything tied to it, then close their open connections."""
@@ -273,7 +278,7 @@ class ClientHandler:
         if machines is None:
             raise OperanError(NOT_FOUND, "no such member, or the founder")
         self.server.registry.disconnect_user(uid, machines)
-        self.try_send(msg.reply("OK", {"machines_removed": len(machines)}))
+        self.try_send(msg.reply(OK, {"machines_removed": len(machines)}))
 
     def handle_machine_list(self, msg: Message) -> None:
         reg = self.server.registry
@@ -281,15 +286,15 @@ class ClientHandler:
                      "os": "%s %s" % (m["os_family"], m["os_version"]),
                      "status": ("PAUSED" if m["sharing"] != "ACTIVE" else "ONLINE") if reg.get_agent(m["id"])
                      else "OFFLINE", "last_seen_at": m["last_seen_at"]} for m in self.server.machines.list_all()]
-        self.try_send(msg.reply("MACHINE_LIST", {"machines": machines}))
+        self.try_send(msg.reply(MACHINE_LIST, {"machines": machines}))
 
     def handle_subscribe(self, msg: Message) -> None:
         subs = self.server.subscriptions
-        if msg.type == "SUBSCRIBE":
+        if msg.type == SUBSCRIBE:
             subs.subscribe(msg.body["machine_id"], self, msg.body["interval_ms"])
         else:
             subs.unsubscribe(msg.body["machine_id"], self)
-        self.try_send(msg.reply("OK", {}))
+        self.try_send(msg.reply(OK, {}))
 
     def handle_control(self, msg: Message) -> None:
         self.server.controls.forward(msg, self)
@@ -298,15 +303,15 @@ class ClientHandler:
         agent = self.server.registry.get_agent(msg.body.get("machine_id", ""))
         if agent is None:
             raise OperanError("MACHINE_OFFLINE", "the computer is not connected")
-        agent.try_send(Message.make("RESYNC", {}))
+        agent.try_send(Message.make(RESYNC, {}))
 
     def handle_sharing(self, msg: Message) -> None:
         state = msg.body["state"]
         self.server.machines.set_sharing(self.machine_id, state)
         if state == "PAUSED":
             self.server.subscriptions.drop_machine(self.machine_id, "PAUSED")
-            self.try_send(Message.make("STREAM_STOP", {}))
-        self.server.registry.broadcast_to_monitors(Message.make("MACHINE_STATUS", {
+            self.try_send(Message.make(STREAM_STOP, {}))
+        self.server.registry.broadcast_to_monitors(Message.make(MACHINE_STATUS, {
             "machine_id": self.machine_id, "status": "ONLINE" if state == "ACTIVE" else "PAUSED"}))
 
     def handle_stream(self, msg: Message) -> None:

@@ -14,7 +14,7 @@ import psutil
 
 from ..shared.errors import ACCESS_DENIED, STALE_TARGET, OperanError
 from ..shared.procs import ConnInfo, ProcessKey, ProcInfo, Snapshot
-from ..shared.protocol import Message
+from ..shared.protocol import DELTA, SNAPSHOT, Message
 
 log = logging.getLogger("operan.core")
 IS_WINDOWS = psutil.WINDOWS
@@ -306,7 +306,7 @@ class StreamPublisher:
 
     async def resync(self) -> None:
         self.last = await asyncio.to_thread(self.sampler.sample)
-        await self.link_send(Message.make("SNAPSHOT", self.last.to_dict()))
+        await self.link_send(Message.make(SNAPSHOT, self.last.to_dict()))
 
     async def loop(self) -> None:
         while True:
@@ -315,7 +315,7 @@ class StreamPublisher:
             delta = self.last.diff(snap)
             self.last = snap
             if not delta.is_empty():
-                await self.link_send(Message.make("DELTA", delta.to_dict()))
+                await self.link_send(Message.make(DELTA, delta.to_dict()))
 
     async def stop(self) -> None:
         """On STREAM_STOP or when sharing is paused: stop sampling and forget the last picture."""

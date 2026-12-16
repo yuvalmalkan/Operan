@@ -21,7 +21,9 @@ from operan.server.mailer import Mailer
 from operan.server.server import OperanServer
 from operan.shared.errors import CertificateMismatch, OperanError
 from operan.shared.procs import ProcessKey, Snapshot
-from operan.shared.protocol import Message
+from operan.shared.protocol import (CONTROL, CONTROL_RESULT, CREATE_JOIN_CODE, CREATE_ORG, DELTA, ENROLL, JOIN,
+                                    JOIN_CONFIRM, LOGIN, LOGIN_OK, MACHINE_STATUS, OK, REGISTER, SNAPSHOT, SUBSCRIBE,
+                                    VERIFY_EMAIL, Message)
 
 PY = sys.executable
 TREE = ("import subprocess,sys,time;"
@@ -72,7 +74,7 @@ def test_machine_info_is_the_enroll_body_the_server_accepts():
     assert info["hostname"] and info["os"]["family"] and info["os"]["arch"]
     if sys.platform == "darwin":
         assert info["os"]["family"] == "macOS" and info["os"]["version"] == platform.mac_ver()[0]
-    assert Message.parse(Message.make("ENROLL", info).to_frame()[4:]).body == info
+    assert Message.parse(Message.make(ENROLL, info).to_frame()[4:]).body == info
 
 
 class FakeService:
@@ -234,11 +236,11 @@ async def wait_for(pred, timeout=15.0):
 
 
 async def account(link, server, name, password="correct horse 42 battery"):
-    await link.request("REGISTER", {"username": name, "email": "%s@example.com" % name, "password": password})
+    await link.request(REGISTER, {"username": name, "email": "%s@example.com" % name, "password": password})
     code = server.mailer.outbox[-1][1]
-    assert (await link.request("VERIFY_EMAIL", {"identifier": name, "code": code})).type == "OK"
-    ok = await link.request("LOGIN", {"identifier": name, "password": password})
-    assert ok.type == "LOGIN_OK", ok.body
+    assert (await link.request(VERIFY_EMAIL, {"identifier": name, "code": code})).type == OK
+    ok = await link.request(LOGIN, {"identifier": name, "password": password})
+    assert ok.type == LOGIN_OK, ok.body
     return ok
 
 
@@ -255,11 +257,11 @@ async def test_the_whole_system_on_localhost(tmp_path):
         assert await founder.connect_first_time(address) == server.fingerprint
         readers = [asyncio.create_task(founder.read_loop())]
         seen = []
-        for t in ("SNAPSHOT", "DELTA", "MACHINE_STATUS"):
+        for t in (SNAPSHOT, DELTA, MACHINE_STATUS):
             founder.handlers[t] = lambda m: asyncio.sleep(0, seen.append(m))
         await account(founder, server, "noa")
-        assert (await founder.request("CREATE_ORG", {"org_name": "Acme"})).type == "OK"
-        code = (await founder.request("CREATE_JOIN_CODE", {"expires_in_days": 7})).body["code"]
+        assert (await founder.request(CREATE_ORG, {"org_name": "Acme"})).type == OK
+        code = (await founder.request(CREATE_JOIN_CODE, {"expires_in_days": 7})).body["code"]
 
         # An employee connects with the join code: address and fingerprint come from it.
         join_address, fingerprint, _secret = code.split("/")
@@ -267,10 +269,10 @@ async def test_the_whole_system_on_localhost(tmp_path):
             await ServerLink().connect(join_address, "0" * 64)       # a man in the middle's certificate
         await worker.connect(join_address, fingerprint)
         readers.append(asyncio.create_task(worker.read_loop()))
-        assert (await worker.request("JOIN", {"code": code})).body["org_name"] == "Acme"
-        assert (await worker.request("JOIN_CONFIRM", {"code": code})).type == "OK"
+        assert (await worker.request(JOIN, {"code": code})).body["org_name"] == "Acme"
+        assert (await worker.request(JOIN_CONFIRM, {"code": code})).type == OK
         await account(worker, server, "dan")
-        creds = (await worker.request("ENROLL", machine_info())).body
+        creds = (await worker.request(ENROLL, machine_info())).body
         app_dir = tmp_path / "agent"
         config = ConfigStore(str(app_dir))
         config.save_server(join_address, fingerprint)
@@ -279,22 +281,22 @@ async def test_the_whole_system_on_localhost(tmp_path):
         # The agent starts; the monitor sees the computer come online and watches it.
         agent = CoreApp(str(app_dir), AGENT)
         agent_task = asyncio.create_task(agent.run(agent_done))
-        await wait_for(lambda: any(m.type == "MACHINE_STATUS" and m.body["status"] == "ONLINE" for m in seen))
-        assert (await founder.request("SUBSCRIBE", {"machine_id": creds["machine_id"], "interval_ms": 500})).type == "OK"
-        snap_msg = await wait_for(lambda: next((m for m in seen if m.type == "SNAPSHOT"), None))
+        await wait_for(lambda: any(m.type == MACHINE_STATUS and m.body["status"] == "ONLINE" for m in seen))
+        assert (await founder.request(SUBSCRIBE, {"machine_id": creds["machine_id"], "interval_ms": 500})).type == OK
+        snap_msg = await wait_for(lambda: next((m for m in seen if m.type == SNAPSHOT), None))
         snap = Snapshot.from_dict(snap_msg.body)
         assert key_of(os.getpid()) in snap.procs
 
         # A new process tree shows up in a DELTA, then the monitor closes the whole tree.
         root = subprocess.Popen([PY, "-c", TREE])
         wait_children(root.pid, 3)
-        await wait_for(lambda: any(m.type == "DELTA" and any(p["key"].startswith("%d:" % root.pid)
+        await wait_for(lambda: any(m.type == DELTA and any(p["key"].startswith("%d:" % root.pid)
                                                               for p in m.body.get("added", [])) for m in seen))
         key = key_of(root.pid)
-        result = await founder.request("CONTROL", {"machine_id": creds["machine_id"], "request_id": "e2e",
+        result = await founder.request(CONTROL, {"machine_id": creds["machine_id"], "request_id": "e2e",
                                                    "action": "KILL_TREE", "pid": key.pid,
                                                    "create_time": key.create_time})
-        assert result.type == "CONTROL_RESULT" and result.body["affected"] == 4, result.body
+        assert result.type == CONTROL_RESULT and result.body["affected"] == 4, result.body
         root.wait(timeout=5)
         actions = [e for e in agent.history.recent() if e["kind"] == "action"]
         assert actions[0]["monitor"] == "noa" and actions[0]["action"] == "KILL_TREE"

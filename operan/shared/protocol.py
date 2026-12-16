@@ -1,13 +1,15 @@
 """The Operan protocol: messages and length-prefixed frames over TLS.
 
 Every message is one frame: a 4-byte big-endian length, then UTF-8 JSON with the same
-fields in every message (v, id, type, ts, re, body). The body is checked with a pydantic
-model chosen by the message type, so malformed input is rejected before any handler sees it.
+fields in every message (v, id, type, ts, re, body). The type is a fixed code of exactly six
+capital letters, all defined below. The body is checked with a pydantic model chosen by the
+message type, so malformed input is rejected before any handler sees it.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import socket
 import struct
 import threading
@@ -25,6 +27,96 @@ SEND_TIMEOUT_S = 5.0
 _LEN = struct.Struct(">I")
 
 CONTROL_ACTIONS = ("SUSPEND", "RESUME", "TERMINATE", "KILL", "KILL_PARENT", "KILL_TREE")
+
+
+# --------------------------------------------------------------------------
+# Message types: every type is a fixed code of exactly 6 capital letters
+# --------------------------------------------------------------------------
+
+TYPE_CODE = re.compile(r"[A-Z]{6}")
+
+HELLO = "HELLOC"
+HELLO_ACK = "HELACK"
+REGISTER = "REGSTR"
+VERIFY_EMAIL = "VRFYEM"
+RESEND_CODE = "RSNDCD"
+LOGIN = "LOGINR"
+LOGIN_OK = "LOGNOK"
+LOGOUT = "LOGOUT"
+CREATE_ORG = "CRTORG"
+CREATE_JOIN_CODE = "CRTJCD"
+REVOKE_JOIN_CODE = "RVKJCD"
+JOIN = "JOINRQ"
+JOIN_INFO = "JNINFO"
+JOIN_CONFIRM = "JNCONF"
+ENROLL = "ENROLL"
+ENROLL_OK = "ENRLOK"
+AGENT_AUTH = "AGAUTH"
+MEMBERS = "MEMBRS"
+SET_ROLE = "SETROL"
+REMOVE_MEMBER = "RMVMEM"
+SHARING_UPDATE = "SHRUPD"
+MACHINE_LIST = "MCHLST"
+MACHINE_STATUS = "MCHSTS"
+SUBSCRIBE = "SUBSCR"
+UNSUBSCRIBE = "UNSUBS"
+STREAM_START = "STRMON"
+STREAM_STOP = "STRMOF"
+VIEWER_NOTICE = "VWRNTC"
+SNAPSHOT = "SNAPSH"
+DELTA = "DLTUPD"
+RESYNC = "RESYNC"
+DETAILS_REQ = "DTLREQ"
+DETAILS = "DTLRES"
+CONTROL = "CTLREQ"
+CONTROL_RESULT = "CTLRES"
+PING = "PINGRQ"
+PONG = "PONGRS"
+OK = "OKRESP"
+ERROR = "ERRMSG"
+
+# Code -> what the message means. The one list of every message type in the protocol.
+MESSAGE_TYPES: Dict[str, str] = {
+    HELLO: "HELLO: the first message on a connection (protocol version, platform)",
+    HELLO_ACK: "HELLO_ACK: the server's answer to HELLO (version, heartbeat interval, organization name)",
+    REGISTER: "REGISTER: create an account",
+    VERIFY_EMAIL: "VERIFY_EMAIL: confirm the email address with the 6-digit code",
+    RESEND_CODE: "RESEND_CODE: send a new verification code",
+    LOGIN: "LOGIN: log in with a password, or resume a session",
+    LOGIN_OK: "LOGIN_OK: the login worked (account, role, session token)",
+    LOGOUT: "LOGOUT: end the session",
+    CREATE_ORG: "CREATE_ORG: open the server's organization; the sender becomes its founder",
+    CREATE_JOIN_CODE: "CREATE_JOIN_CODE: make a join code",
+    REVOKE_JOIN_CODE: "REVOKE_JOIN_CODE: cancel a join code",
+    JOIN: "JOIN: check a join code",
+    JOIN_INFO: "JOIN_INFO: the organization's name and the consent text",
+    JOIN_CONFIRM: "JOIN_CONFIRM: the employee agrees and joins",
+    ENROLL: "ENROLL: register this computer",
+    ENROLL_OK: "ENROLL_OK: the new computer's id and token",
+    AGENT_AUTH: "AGENT_AUTH: an agent identifies its computer with the token",
+    MEMBERS: "MEMBERS: the list of members (request and answer)",
+    SET_ROLE: "SET_ROLE: make a member a monitor, or not",
+    REMOVE_MEMBER: "REMOVE_MEMBER: delete a member's account",
+    SHARING_UPDATE: "SHARING_UPDATE: the employee paused or resumed sharing",
+    MACHINE_LIST: "MACHINE_LIST: the list of computers (request and answer)",
+    MACHINE_STATUS: "MACHINE_STATUS: a computer went online, offline or paused",
+    SUBSCRIBE: "SUBSCRIBE: start watching a computer",
+    UNSUBSCRIBE: "UNSUBSCRIBE: stop watching a computer",
+    STREAM_START: "STREAM_START: start sampling and streaming",
+    STREAM_STOP: "STREAM_STOP: stop sampling and streaming",
+    VIEWER_NOTICE: "VIEWER_NOTICE: tell the employee who started or stopped watching",
+    SNAPSHOT: "SNAPSHOT: a full picture of the computer",
+    DELTA: "DELTA: the changes since the previous sample",
+    RESYNC: "RESYNC: ask for a new full SNAPSHOT",
+    DETAILS_REQ: "DETAILS_REQ: ask for one process's details",
+    DETAILS: "DETAILS: one process's details",
+    CONTROL: "CONTROL: a control action on a process",
+    CONTROL_RESULT: "CONTROL_RESULT: what a control action did",
+    PING: "PING: heartbeat",
+    PONG: "PONG: the answer to PING",
+    OK: "OK: the request worked",
+    ERROR: "ERROR: the request failed (error code and message)",
+}
 
 
 # --------------------------------------------------------------------------
@@ -148,20 +240,20 @@ class EmptyBody(Body):
 
 
 BODIES: Dict[str, Type[BaseModel]] = {
-    "HELLO": HelloBody, "HELLO_ACK": OpenBody,
-    "REGISTER": RegisterBody, "VERIFY_EMAIL": VerifyEmailBody, "RESEND_CODE": ResendCodeBody,
-    "LOGIN": LoginBody, "LOGIN_OK": OpenBody, "LOGOUT": EmptyBody,
-    "CREATE_ORG": CreateOrgBody, "CREATE_JOIN_CODE": CreateJoinCodeBody, "REVOKE_JOIN_CODE": RevokeJoinCodeBody,
-    "JOIN": JoinBody, "JOIN_INFO": OpenBody, "JOIN_CONFIRM": JoinBody,
-    "ENROLL": EnrollBody, "ENROLL_OK": OpenBody, "AGENT_AUTH": AgentAuthBody,
-    "MEMBERS": OpenBody, "SET_ROLE": SetRoleBody, "REMOVE_MEMBER": RemoveMemberBody,
-    "SHARING_UPDATE": SharingBody, "MACHINE_LIST": OpenBody, "MACHINE_STATUS": OpenBody,
-    "SUBSCRIBE": SubscribeBody, "UNSUBSCRIBE": UnsubscribeBody,
-    "STREAM_START": OpenBody, "STREAM_STOP": OpenBody, "VIEWER_NOTICE": OpenBody,
-    "SNAPSHOT": OpenBody, "DELTA": OpenBody, "RESYNC": OpenBody,
-    "DETAILS_REQ": DetailsReqBody, "DETAILS": OpenBody,
-    "CONTROL": ControlBody, "CONTROL_RESULT": OpenBody,
-    "PING": EmptyBody, "PONG": EmptyBody, "OK": OpenBody, "ERROR": ErrorBody,
+    HELLO: HelloBody, HELLO_ACK: OpenBody,
+    REGISTER: RegisterBody, VERIFY_EMAIL: VerifyEmailBody, RESEND_CODE: ResendCodeBody,
+    LOGIN: LoginBody, LOGIN_OK: OpenBody, LOGOUT: EmptyBody,
+    CREATE_ORG: CreateOrgBody, CREATE_JOIN_CODE: CreateJoinCodeBody, REVOKE_JOIN_CODE: RevokeJoinCodeBody,
+    JOIN: JoinBody, JOIN_INFO: OpenBody, JOIN_CONFIRM: JoinBody,
+    ENROLL: EnrollBody, ENROLL_OK: OpenBody, AGENT_AUTH: AgentAuthBody,
+    MEMBERS: OpenBody, SET_ROLE: SetRoleBody, REMOVE_MEMBER: RemoveMemberBody,
+    SHARING_UPDATE: SharingBody, MACHINE_LIST: OpenBody, MACHINE_STATUS: OpenBody,
+    SUBSCRIBE: SubscribeBody, UNSUBSCRIBE: UnsubscribeBody,
+    STREAM_START: OpenBody, STREAM_STOP: OpenBody, VIEWER_NOTICE: OpenBody,
+    SNAPSHOT: OpenBody, DELTA: OpenBody, RESYNC: OpenBody,
+    DETAILS_REQ: DetailsReqBody, DETAILS: OpenBody,
+    CONTROL: ControlBody, CONTROL_RESULT: OpenBody,
+    PING: EmptyBody, PONG: EmptyBody, OK: OpenBody, ERROR: ErrorBody,
 }
 
 
@@ -208,7 +300,9 @@ class Message:
         if not (isinstance(v, int) and isinstance(mid, str) and 0 < len(mid) <= 64 and isinstance(ts, int)
                 and (re is None or (isinstance(re, str) and len(re) <= 64)) and isinstance(body, dict)):
             raise BadMessage("bad envelope fields")
-        model = BODIES.get(mtype) if isinstance(mtype, str) else None
+        if not (isinstance(mtype, str) and TYPE_CODE.fullmatch(mtype)):
+            raise BadMessage("the message type must be exactly 6 capital letters")
+        model = BODIES.get(mtype)
         if model is None:
             raise BadMessage("unknown message type")
         try:
