@@ -1,9 +1,11 @@
 """Operan Core: sampling, control on real (spawned) processes, the local bridge, and the whole
 system end to end on localhost."""
 import asyncio
+import inspect
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -167,6 +169,13 @@ def test_kill_tree_closes_the_root_and_all_descendants(executor):
     assert not any(k.is_running() and k.status() != psutil.STATUS_ZOMBIE for k in kids)
     (entry,) = executor.history.recent()
     assert entry["monitor"] == "noa" and entry["action"] == "KILL_TREE" and entry["result"] == "OK"
+
+
+def test_kill_tree_numbers_its_steps_the_same_in_the_comments_and_the_docstring():
+    code = inspect.getsource(ControlExecutor.kill_tree).split('"""')[2]     # the body after the docstring
+    steps_in_comments = re.findall(r"#\s*(\d+)\.", code)
+    steps_in_docstring = re.findall(r"^\s*(\d+)\. ", ControlExecutor.kill_tree.__doc__, re.M)
+    assert steps_in_comments == steps_in_docstring == ["1", "2", "3"]
 
 
 def test_a_recycled_pid_is_never_the_target(executor):

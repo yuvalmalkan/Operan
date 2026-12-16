@@ -239,11 +239,11 @@ class ControlExecutor:
         return {"affected": 1, "failed": []}
 
     def kill_tree(self, key: ProcessKey, wait_s: float = 3.0) -> Dict:
-        """Freeze, then close a whole tree, so no process can start a new child during the kill:
-        1. verify the root by (PID, creation time) and collect every descendant (depth first);
-        2. suspend them all from the root down: a frozen process cannot fork;
-        3. scan again for children created in between and freeze those too;
-        4. kill from the leaves up to the root, and wait until they are really gone."""
+        """Freeze, then close a whole tree, so no process can start a new child during the kill.
+        First verify the root by (PID, creation time) and collect every descendant (depth first), then:
+        1. suspend them all from the root down: a frozen process cannot fork;
+        2. scan again for children created in between and freeze those too;
+        3. kill from the leaves up to the root, and wait until they are really gone."""
         root = resolve(key)
         order: List[psutil.Process] = [root]
         seen: Set[int] = {root.pid}
@@ -264,11 +264,11 @@ class ControlExecutor:
 
         collect()
         failed: List[Dict] = []
-        for p in list(order):              # 2. freeze top-down
+        for p in list(order):              # 1. freeze top-down
             self._try(p.suspend, p, failed)
-        for p in collect():                # 3. anything born before the freeze took hold
+        for p in collect():                # 2. anything born before the freeze took hold
             self._try(p.suspend, p, failed)
-        for p in reversed(order):          # 4. leaves first, root last
+        for p in reversed(order):          # 3. leaves first, root last
             self._try(p.kill, p, failed)
         gone, alive = psutil.wait_procs(order, timeout=wait_s)
         for p in alive:
