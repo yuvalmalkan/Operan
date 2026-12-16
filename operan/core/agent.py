@@ -17,6 +17,7 @@ from ..shared.procs import ConnInfo, ProcessKey, ProcInfo, Snapshot
 from ..shared.protocol import Message
 
 log = logging.getLogger("operan.core")
+IS_WINDOWS = psutil.WINDOWS
 _ATTRS = ["pid", "ppid", "name", "exe", "username", "status", "memory_info", "num_threads", "create_time"]
 _SECRET_FLAG = re.compile(r"^-{1,2}(pass(word)?|pwd|token|secret|key|api[-_]?key)$", re.I)
 _SECRET_INLINE = re.compile(r"(?i)((?:pass(?:word)?|pwd|token|secret|api[-_]?key)=)\S+")
@@ -53,6 +54,7 @@ class ProcessSampler:
         self.seq += 1
         procs: Dict[ProcessKey, ProcInfo] = {}
         by_pid: Dict[int, ProcessKey] = {}
+        services = self._service_pids()         # once per sample, not once per process
         for proc in psutil.process_iter(_ATTRS):
             try:
                 info = proc.info
@@ -67,13 +69,35 @@ class ProcessSampler:
                     key=key, ppid=info["ppid"] or 0, name=info["name"] or "", exe=info["exe"] or "",
                     user=info["username"] or "", status=info["status"] or "", cpu_percent=round(cpu, 1),
                     memory_rss=info["memory_info"].rss if info.get("memory_info") else 0,
-                    num_threads=info["num_threads"] or 0, is_service=(info["ppid"] or 0) <= 1,
+                    num_threads=info["num_threads"] or 0,
+                    # Windows: a process the service manager runs. Elsewhere an estimate: started by PID 0 or 1.
+                    is_service=key.pid in services if services is not None else (info["ppid"] or 0) <= 1,
                     access_limited=limited)
                 by_pid[key.pid] = key
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 continue
         self.prune_handles(set(procs))
         return Snapshot(self.seq, procs, self._connections(by_pid))
+
+    @staticmethod
+    def _service_pids() -> Optional[Set[int]]:
+        """On Windows, the PIDs of the running services, from the service manager's list. A service
+        the agent may not query, or one that stopped while the list was read, is skipped; if the
+        list itself is refused, no process counts as a service. None on macOS and Linux."""
+        if not IS_WINDOWS:
+            return None
+        pids: Set[int] = set()
+        try:
+            for service in psutil.win_service_iter():
+                try:
+                    pid = service.pid()
+                except (psutil.Error, OSError):
+                    continue
+                if pid:
+                    pids.add(pid)
+        except (psutil.Error, OSError) as e:
+            log.info("could not read the service list (%s)", e.__class__.__name__)
+        return pids
 
     def _connections(self, by_pid: Dict[int, ProcessKey]) -> List[ConnInfo]:
         try:

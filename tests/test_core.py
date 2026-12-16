@@ -12,6 +12,7 @@ import psutil
 import pytest
 import websockets
 
+from operan.core import agent
 from operan.core.agent import ControlExecutor, LocalHistory, ProcessSampler, mask_cmdline, resolve
 from operan.core.app import AGENT, ConfigStore, CoreApp, ServerLink, UiBridge, machine_info
 from operan.server.mailer import Mailer
@@ -70,6 +71,64 @@ def test_machine_info_is_the_enroll_body_the_server_accepts():
     if sys.platform == "darwin":
         assert info["os"]["family"] == "macOS" and info["os"]["version"] == platform.mac_ver()[0]
     assert Message.parse(Message.make("ENROLL", info).to_frame()[4:]).body == info
+
+
+class FakeService:
+    """Stands in for psutil's WindowsService: ``pid()`` returns a PID, None, or raises."""
+
+    def __init__(self, pid=None, error=None):
+        self._pid, self.error = pid, error
+
+    def pid(self):
+        if self.error is not None:
+            raise self.error
+        return self._pid
+
+
+def on_windows(monkeypatch, services):
+    """Pretend to be Windows, with ``services`` as the service manager's list; count the reads."""
+    reads = []
+
+    def win_service_iter():
+        reads.append(1)
+        yield from services()
+
+    monkeypatch.setattr(agent, "IS_WINDOWS", True)
+    monkeypatch.setattr(psutil, "win_service_iter", win_service_iter, raising=False)
+    return reads
+
+
+def test_on_windows_is_service_comes_from_the_service_list_read_once_per_sample(monkeypatch):
+    me = os.getpid()                    # this test's process: not started by PID 0 or 1, so not an estimated service
+    reads = on_windows(monkeypatch, lambda: [FakeService(me), FakeService(None), FakeService(error=psutil.AccessDenied(4)),
+                                             FakeService(error=psutil.NoSuchProcess(5))])
+    snap = ProcessSampler().sample()
+    assert len(reads) == 1 and len(snap.procs) > 1
+    assert [p.key.pid for p in snap.procs.values() if p.is_service] == [me]
+
+
+def test_on_windows_a_refused_service_list_does_not_stop_the_sample(monkeypatch):
+    def refused():
+        raise psutil.AccessDenied()
+
+    on_windows(monkeypatch, refused)
+    snap = ProcessSampler().sample()
+    assert snap.procs and not any(p.is_service for p in snap.procs.values())
+
+    def cut_short():                    # the list breaks halfway: the services read so far still count
+        yield FakeService(os.getpid())
+        raise OSError("RPC server unavailable")
+
+    on_windows(monkeypatch, cut_short)
+    assert [p.key.pid for p in ProcessSampler().sample().procs.values() if p.is_service] == [os.getpid()]
+
+
+def test_on_macos_and_linux_is_service_is_the_parent_pid_estimate(monkeypatch):
+    monkeypatch.setattr(agent, "IS_WINDOWS", False)
+    monkeypatch.setattr(psutil, "win_service_iter", lambda: pytest.fail("no service list here"), raising=False)
+    snap = ProcessSampler().sample()
+    assert all(p.is_service == (p.ppid <= 1) for p in snap.procs.values())
+    assert any(p.is_service for p in snap.procs.values()) and not snap.procs[key_of(os.getpid())].is_service
 
 
 def test_details_of_a_gone_process_is_a_stale_target():
