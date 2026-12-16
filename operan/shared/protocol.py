@@ -83,12 +83,15 @@ class JoinBody(Body):
     code: str = Field(max_length=512)
 
 
+class OsInfo(Body):
+    family: str = Field(min_length=1, max_length=32)    # macOS, Windows or Linux
+    version: str = Field(max_length=64)
+    arch: str = Field(max_length=32)                    # e.g. arm64, x86_64
+
+
 class EnrollBody(Body):
-    code: str = Field(max_length=512)
     hostname: str = Field(min_length=1, max_length=255)
-    os_family: str = Field(max_length=32)
-    os_version: str = Field(max_length=64)
-    arch: str = Field(max_length=32)
+    os: OsInfo
 
 
 class AgentAuthBody(Body):

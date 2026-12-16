@@ -12,6 +12,7 @@ from operan.server.server import OperanServer
 from operan.shared.protocol import FramedConnection, Message
 
 STRONG = "correct horse 42 battery"
+DAN_PC = {"hostname": "dan-pc", "os": {"family": "macOS", "version": "15.1", "arch": "arm64"}}
 
 
 class Client:
@@ -31,6 +32,11 @@ class Client:
             if msg.re == req.id:
                 return msg
             self.pushed.append(msg)
+
+    def refused(self, msg):
+        """Send a message the server cannot parse; it answers with an ERROR that has no ``re``."""
+        self.conn.send(msg)
+        return self.wait_for("ERROR").body["code"]
 
     def wait_for(self, type_, timeout=5):
         for m in self.pushed:
@@ -88,8 +94,8 @@ def enroll_agent(server, monitor, owner="dan"):
     signup(server, owner).close()
     worker = login(server, owner)
     assert worker.call("JOIN", {"code": code}).body["org_name"] == "Acme"
-    creds = worker.call("ENROLL", {"code": code, "hostname": "dan-pc", "os_family": "macOS", "os_version": "15",
-                                   "arch": "arm64"}).body
+    assert worker.call("JOIN_CONFIRM", {"code": code}).body["consented"] is True
+    creds = worker.call("ENROLL", DAN_PC).body
     agent = Client(server.port)
     assert agent.call("AGENT_AUTH", creds).type == "OK"
     return worker, agent, creds
@@ -272,6 +278,43 @@ def test_the_founder_is_never_removed_and_a_removed_monitors_join_codes_stop_wor
     assert f.call("REMOVE_MEMBER", {"user_id": mia_id}).body["machines_removed"] == 0
     assert rows_of(server, mia_id) == NOTHING_LEFT and closed_by_server(mia)
     assert Client(server.port).call("JOIN", {"code": code}).body["code"] == "INVALID_CODE"
+
+
+def test_enroll_takes_only_the_hostname_and_the_os_and_stores_them(server):
+    f = founder_and_org(server)
+    worker, agent, creds = enroll_agent(server, f)
+    row = server.db.query("SELECT * FROM machines WHERE id = ?", (creds["machine_id"],))[0]
+    assert (row["hostname"], row["os_family"], row["os_version"], row["arch"]) == ("dan-pc", "macOS", "15.1", "arm64")
+    assert set(creds) == {"machine_id", "machine_token"}
+    (m,) = f.call("MACHINE_LIST").body["machines"]
+    assert m["os"] == "macOS 15.1"
+    # The old fields are refused: the join code no longer travels in ENROLL, and the OS is one object.
+    old = {"code": "x", "hostname": "dan-pc", "os_family": "macOS", "os_version": "15", "arch": "arm64"}
+    for body in (old, {**DAN_PC, "code": "x"}, {"hostname": "dan-pc", "os": {"family": "macOS"}}):
+        assert worker.refused(Message.make("ENROLL", body)) == "BAD_MESSAGE"
+    assert server.db.query("SELECT COUNT(*) FROM machines")[0][0] == 1
+
+
+def test_enroll_is_authorized_by_the_logged_in_session(server):
+    guest = Client(server.port)
+    assert guest.call("ENROLL", DAN_PC).body["code"] == "FORBIDDEN"            # no session
+    signup(server, "early").close()
+    early = login(server, "early")
+    assert early.call("ENROLL", DAN_PC).body["code"] == "FORBIDDEN"            # no organization to belong to yet
+    f = founder_and_org(server)
+    out = early.call("ENROLL", DAN_PC)                                        # a member now, without any code
+    assert out.type == "ENROLL_OK" and Client(server.port).call("AGENT_AUTH", out.body).type == "OK"
+    assert f.call("MEMBERS").body["members"][0]["machines"] == ["dan-pc"]
+
+
+def test_confirming_the_join_counts_a_use_of_the_code(server):
+    f = founder_and_org(server)
+    out = f.call("CREATE_JOIN_CODE", {"expires_in_days": 7}).body
+    c = Client(server.port)
+    assert c.call("JOIN", {"code": out["code"]}).type == "JOIN_INFO"
+    uses = lambda: server.db.query("SELECT uses FROM join_codes WHERE id = ?", (out["code_id"],))[0]["uses"]
+    assert uses() == 0
+    assert c.call("JOIN_CONFIRM", {"code": out["code"]}).type == "OK" and uses() == 1
 
 
 # ---- tests 9, 13, 17: streaming ----------------------------------------------------------------------

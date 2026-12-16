@@ -3,6 +3,7 @@ system end to end on localhost."""
 import asyncio
 import json
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -12,11 +13,12 @@ import pytest
 import websockets
 
 from operan.core.agent import ControlExecutor, LocalHistory, ProcessSampler, mask_cmdline, resolve
-from operan.core.app import AGENT, ConfigStore, CoreApp, ServerLink, UiBridge
+from operan.core.app import AGENT, ConfigStore, CoreApp, ServerLink, UiBridge, machine_info
 from operan.server.mailer import Mailer
 from operan.server.server import OperanServer
 from operan.shared.errors import CertificateMismatch, OperanError
 from operan.shared.procs import ProcessKey, Snapshot
+from operan.shared.protocol import Message
 
 PY = sys.executable
 TREE = ("import subprocess,sys,time;"
@@ -59,6 +61,15 @@ def test_a_new_process_shows_up_in_the_next_sample_with_its_parent():
         assert child.pid in added and added[child.pid].ppid == os.getpid()
     finally:
         child.kill(); child.wait()
+
+
+def test_machine_info_is_the_enroll_body_the_server_accepts():
+    info = machine_info()
+    assert set(info) == {"hostname", "os"} and set(info["os"]) == {"family", "version", "arch"}
+    assert info["hostname"] and info["os"]["family"] and info["os"]["arch"]
+    if sys.platform == "darwin":
+        assert info["os"]["family"] == "macOS" and info["os"]["version"] == platform.mac_ver()[0]
+    assert Message.parse(Message.make("ENROLL", info).to_frame()[4:]).body == info
 
 
 def test_details_of_a_gone_process_is_a_stale_target():
@@ -189,9 +200,9 @@ async def test_the_whole_system_on_localhost(tmp_path):
         await worker.connect(join_address, fingerprint)
         readers.append(asyncio.create_task(worker.read_loop()))
         assert (await worker.request("JOIN", {"code": code})).body["org_name"] == "Acme"
+        assert (await worker.request("JOIN_CONFIRM", {"code": code})).type == "OK"
         await account(worker, server, "dan")
-        creds = (await worker.request("ENROLL", {"code": code, "hostname": "dan-pc", "os_family": "macOS",
-                                                 "os_version": "15", "arch": "arm64"})).body
+        creds = (await worker.request("ENROLL", machine_info())).body
         app_dir = tmp_path / "agent"
         config = ConfigStore(str(app_dir))
         config.save_server(join_address, fingerprint)

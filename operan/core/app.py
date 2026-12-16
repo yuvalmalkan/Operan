@@ -68,6 +68,14 @@ class ConfigStore:
         _write_private(self.token_path, json.dumps({"machine_id": machine_id, "machine_token": token}))
 
 
+def machine_info() -> Dict:
+    """This computer's name and operating system: the body of ENROLL."""
+    family = {"Darwin": "macOS"}.get(platform.system(), platform.system()) or "unknown"
+    version = platform.mac_ver()[0] if family == "macOS" else platform.release()
+    return {"hostname": (platform.node() or "unknown")[:255],
+            "os": {"family": family[:32], "version": version[:64], "arch": platform.machine()[:32]}}
+
+
 def peer_fingerprint(writer: asyncio.StreamWriter) -> str:
     der = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
     return hashlib.sha256(der).hexdigest()

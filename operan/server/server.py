@@ -225,14 +225,16 @@ class ClientHandler:
         if msg.type == "JOIN":
             self.try_send(msg.reply("JOIN_INFO", {"org_name": org["name"], "consent": CONSENT_TEXT}))
         else:
+            self.server.orgs.use_join_code(msg.body["code"])
             self.try_send(msg.reply("OK", {"consented": True}))
 
     def handle_enroll(self, msg: Message) -> None:
-        b = msg.body
-        if not self.server.orgs.check_join_code(b["code"]):
-            raise OperanError(INVALID_CODE, "the join code is wrong, expired or revoked")
-        out = self.server.machines.enroll(self.user["id"], b["hostname"], b["os_family"], b["os_version"], b["arch"])
-        self.server.orgs.use_join_code(b["code"])
+        """Register the computer of a member who already joined. The logged-in session is the
+        authorization: the server has one organization, and every account on it is a member."""
+        if self.server.orgs.get_org() is None:
+            raise OperanError(FORBIDDEN, "there is no organization to join yet")
+        b, os_ = msg.body, msg.body["os"]
+        out = self.server.machines.enroll(self.user["id"], b["hostname"], os_["family"], os_["version"], os_["arch"])
         self.try_send(msg.reply("ENROLL_OK", out))
 
     def handle_agent_auth(self, msg: Message) -> None:
